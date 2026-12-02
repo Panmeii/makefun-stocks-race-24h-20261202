@@ -37,7 +37,10 @@ import { BPS, runBars, type Bar, type BarsState, type BuyInput, type SellInput }
 const CORE_FRAC_BPS = 2000; // 20% of equity per symbol in the core sleeve
 const CORE_TRANCHES = 2; // core entry is split into two 1-minute-apart tranches
 const CORE_ENTRY_AFTER_BARS = 30; // first core tranche after 30 tradeable bars
-const CORE_TRAIL_BPS = 250; // 2.5% trailing stop on the core sleeve
+const CORE_TRAIL_BPS = 200; // 2% trailing stop on the core sleeve
+// Backtest note: 2.5% left money on the table (dev +$4.92) and a 1.5% trail
+// stopped NVDAX out of its rally entirely (-$1.30). 2% with re-entry below
+// keeps the stop tight without stranding the core after a noise dip.
 const TAC_FRAC_BPS = 500; // 5% of equity per symbol in the tactical sleeve
 const TAC_AGG_BARS = 30; // tactical EMAs read 30-minute aggregated closes
 const TAC_FAST = 4;
@@ -257,6 +260,21 @@ await runBars({
         if (exit) {
           orders.push({ side: 'sell', symbol, qty: b.tac.qty, max_slippage_bps: MAX_SLIPPAGE_BPS, client_id: orderId('tac', symbol) });
         }
+      }
+
+      // ---- core re-entry: a symbol stopped out on noise buys back on a
+      // fresh 30-minute EMA cross up, so one dip cannot strand the core ----
+      for (const symbol of crossUp) {
+        const b = books.get(symbol);
+        if (b === undefined || b.core.qty > 0n || !b.fresh || suspect.has(symbol)) continue;
+        // Never buy back a symbol the core just sold in this same reply.
+        if (orders.some((o) => o.side === 'sell' && o.symbol === symbol)) continue;
+        let notional = (state.equity * BigInt(CORE_FRAC_BPS)) / BPS;
+        const room = state.weightRoom(symbol);
+        if (notional > room) notional = room;
+        if (notional > state.cash) notional = state.cash;
+        if (notional < BigInt(state.hello.fees.min_notional_quote_units)) continue;
+        orders.push({ side: 'buy', symbol, notional_quote_units: notional, max_slippage_bps: MAX_SLIPPAGE_BPS, client_id: orderId('core', symbol) });
       }
 
       // ---- tactical entries on a fresh 30-minute EMA cross up ----
